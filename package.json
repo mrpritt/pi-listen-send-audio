@@ -1,6 +1,6 @@
 {
   "name": "pi-listen-send-audio",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0",
   "description": "Extends pi-listen with native audio. Talk to GPT-6.3 Astra in Pi. Send your actual voice, not just a transcript.",
   "type": "module",
   "keywords": [
