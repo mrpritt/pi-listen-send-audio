@@ -515,15 +515,17 @@ export interface LocalSession {
 	audioChunks: Buffer[];
 	closed: boolean;
 	hadAudioData: boolean;
+	maxBytes?: number;
+	bytes: number;
 	onTranscript: (interim: string, finals: string[]) => void;
-	onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean }) => void;
+	onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean; pcm?: Buffer }) => void;
 	onError: (err: string) => void;
 }
 
 // ─── WAV encoding ────────────────────────────────────────────────────────────
 
 /** Create a WAV file buffer from raw PCM data (16-bit signed LE, 16kHz, mono). */
-function createWavBuffer(pcmData: Buffer): Buffer {
+export function createWavBuffer(pcmData: Buffer): Buffer {
 	const header = Buffer.alloc(44);
 	const dataSize = pcmData.length;
 	const fileSize = 36 + dataSize;
@@ -663,9 +665,10 @@ export function startLocalSession(
 	recProcess: ChildProcess,
 	callbacks: {
 		onTranscript: (interim: string, finals: string[]) => void;
-		onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean }) => void;
+		onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean; pcm?: Buffer }) => void;
 		onError: (err: string) => void;
 	},
+	maxBytes?: number,
 ): LocalSession {
 	const session: LocalSession = {
 		backend: "local",
@@ -673,15 +676,20 @@ export function startLocalSession(
 		audioChunks: [],
 		closed: false,
 		hadAudioData: false,
+		maxBytes,
+		bytes: 0,
 		onTranscript: callbacks.onTranscript,
 		onDone: callbacks.onDone,
 		onError: callbacks.onError,
 	};
 
 	recProcess.stdout?.on("data", (chunk: Buffer) => {
-		if (!session.closed) {
+		if (session.closed) return;
+		const count = Math.min(chunk.length, (session.maxBytes ?? Infinity) - session.bytes);
+		if (count > 0) {
 			session.hadAudioData = true;
-			session.audioChunks.push(chunk);
+			session.bytes += count;
+			session.audioChunks.push(count === chunk.length ? chunk : chunk.subarray(0, count));
 		}
 	});
 
@@ -760,7 +768,7 @@ export async function stopLocalSession(session: LocalSession, config: VoiceConfi
 		}
 
 		session.closed = true;
-		session.onDone(text, { hadAudio: true, hadSpeech: text.trim().length > 0 });
+		session.onDone(text, { hadAudio: true, hadSpeech: text.trim().length > 0, pcm: session.maxBytes === undefined ? undefined : pcmData });
 	} catch (err: any) {
 		if (session.closed) {
 			// Session was aborted during transcription — still surface the error

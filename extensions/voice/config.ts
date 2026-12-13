@@ -1,10 +1,6 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-
-function getAgentDir(): string {
-	return path.join(os.homedir(), ".pi", "agent");
-}
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const SETTINGS_KEY = "voice";
 export const VOICE_CONFIG_VERSION = 2;
@@ -39,6 +35,9 @@ export interface VoiceConfig {
 	localEndpoint?: string;
 	/** Global-only shortcut used to toggle recording without hold-to-talk */
 	toggleShortcut?: string;
+	/** Native audio defaults: 120 seconds per clip and 20 clips per prompt. */
+	sendAudioMaxClipSeconds?: number;
+	sendAudioMaxClips?: number;
 
 	// ─── TTS (text-to-speech) ─────────────────────────────────────────
 	// All TTS fields are opt-in (default: TTS disabled). New in v6.0.0.
@@ -194,6 +193,8 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource): VoiceConfig {
 		backend: rawVoice.backend === "local" ? "local" : undefined,
 		localModel: typeof rawVoice.localModel === "string" ? rawVoice.localModel : undefined,
 		localEndpoint: typeof rawVoice.localEndpoint === "string" ? rawVoice.localEndpoint : undefined,
+		sendAudioMaxClipSeconds: Number.isInteger(rawVoice.sendAudioMaxClipSeconds) && rawVoice.sendAudioMaxClipSeconds >= 1 && rawVoice.sendAudioMaxClipSeconds <= 1200 ? rawVoice.sendAudioMaxClipSeconds : undefined,
+		sendAudioMaxClips: Number.isInteger(rawVoice.sendAudioMaxClips) && rawVoice.sendAudioMaxClips >= 1 && rawVoice.sendAudioMaxClips <= 20 ? rawVoice.sendAudioMaxClips : undefined,
 		toggleShortcut: source !== "project" && typeof rawVoice.toggleShortcut === "string"
 			? rawVoice.toggleShortcut
 			: DEFAULT_CONFIG.toggleShortcut,

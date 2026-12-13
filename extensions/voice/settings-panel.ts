@@ -18,8 +18,8 @@
  *     is far below the cost of stale frames
  */
 
-import { matchesKey, Key, truncateToWidth } from "@mariozechner/pi-tui";
-import type { Theme, ThemeColor } from "@mariozechner/pi-coding-agent";
+import { matchesKey, Key, truncateToWidth } from "@earendil-works/pi-tui";
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { VoiceConfig, VoiceSettingsScope } from "./config";
 import { LOCAL_MODELS, getLanguagesForLocalModel, type LocalModelInfo } from "./local";
 import type { DeviceProfile, ModelFitness } from "./device";
@@ -75,6 +75,7 @@ export type PanelAction =
 	| { type: "download"; modelId: string }
 	| { type: "speak-test" }
 	| { type: "tts-install"; modelId: string }
+	| { type: "send-audio-limit"; key: "sendAudioMaxClipSeconds" | "sendAudioMaxClips" }
 	| undefined;
 
 export interface PanelDeps {
@@ -457,6 +458,8 @@ export class VoiceSettingsPanel {
 					: this.dim("OFF — STT fills the editor (press ↵ to send)"),
 				hint: "toggle",
 			},
+			{ label: "Clip length", value: `${config.sendAudioMaxClipSeconds ?? 120} s (native audio)`, hint: "edit" },
+			{ label: "Clip count", value: `${config.sendAudioMaxClips ?? 20} per prompt (native audio)`, hint: "edit" },
 		];
 
 		// v7.2 — left-bar cursor + dim non-selected (HIG deference).
@@ -928,6 +931,12 @@ export class VoiceSettingsPanel {
 					config.autoSubmitOnSpeak = !(config.autoSubmitOnSpeak === true);
 					this.save();
 					break;
+				case 6:
+					this.onClose?.({ type: "send-audio-limit", key: "sendAudioMaxClipSeconds" });
+					break;
+				case 7:
+					this.onClose?.({ type: "send-audio-limit", key: "sendAudioMaxClips" });
+					break;
 			}
 		} else if (tabId === "models") {
 			const model = this.getRowAt(this.row);
@@ -1369,7 +1378,7 @@ export class VoiceSettingsPanel {
 
 	private getRowCount(tabId: TabId): number {
 		switch (tabId) {
-			case "general": return 6;
+			case "general": return 8;
 			case "models": return this.modelSelectableIdx.length;
 			case "downloaded": {
 				const dl = this.getDownloaded().length;

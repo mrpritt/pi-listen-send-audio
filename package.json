@@ -1,12 +1,16 @@
 {
-  "name": "@codexstar/pi-listen",
-  "version": "7.2.2",
-  "description": "Voice in + voice out for Pi CLI — hold-to-talk STT (Deepgram or 19 offline models) plus TTS (Kitten Nano, Piper, Kokoro, or Deepgram Aura)",
+  "name": "pi-listen-send-audio",
+  "version": "0.1.0-rc.1",
+  "description": "Extends pi-listen with native audio. Talk to GPT-6.3 Astra in Pi. Send your actual voice, not just a transcript.",
   "type": "module",
   "keywords": [
     "pi-package",
     "pi",
     "pi-extension",
+    "pi-listen",
+    "listen",
+    "native-audio",
+    "input-audio",
     "voice",
     "speech-to-text",
     "stt",
@@ -30,32 +34,35 @@
     "aura"
   ],
   "author": {
-    "name": "codexstar69",
-    "url": "https://x.com/baanditeagle"
+    "name": "Marcus Ritt",
+    "url": "https://github.com/mrpritt"
   },
-  "license": "MIT",
-  "homepage": "https://github.com/codexstar69/pi-listen#readme",
+  "contributors": [
+    {
+      "name": "codexstar69",
+      "url": "https://github.com/codexstar69"
+    }
+  ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/codexstar69/pi-listen.git"
+    "url": "git+https://github.com/mrpritt/pi-listen-send-audio.git"
   },
   "bugs": {
-    "url": "https://github.com/codexstar69/pi-listen/issues"
+    "url": "https://github.com/mrpritt/pi-listen-send-audio/issues"
   },
+  "license": "MIT",
   "scripts": {
     "typecheck": "bunx tsc -p tsconfig.json",
     "test": "bun test",
-    "check": "bun run typecheck && bun run test",
-    "release:dry": "bun run check && bun publish --dry-run",
-    "release": "bun run check && bun publish --access public"
+    "check": "bun run typecheck && bun run test"
   },
   "peerDependencies": {
-    "@mariozechner/pi-coding-agent": ">=0.70.0",
-    "@mariozechner/pi-tui": ">=0.70.0"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {
-    "@mariozechner/pi-coding-agent": "^0.70.5",
-    "@mariozechner/pi-tui": "^0.70.5"
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0"
   },
   "pi": {
     "extensions": [
@@ -64,6 +71,7 @@
   },
   "files": [
     "extensions",
+    "assets/send-audio.png",
     "README.md",
     "LICENSE",
     "package.json"

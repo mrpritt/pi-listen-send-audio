@@ -62,8 +62,8 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 	ExtensionCommandContext,
-} from "@mariozechner/pi-coding-agent";
-import { isKeyRelease, isKeyRepeat, matchesKey, Key, type KeyId } from "@mariozechner/pi-tui";
+} from "@earendil-works/pi-coding-agent";
+import { isKeyRelease, isKeyRepeat, matchesKey, Key, type KeyId } from "@earendil-works/pi-tui";
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
@@ -84,6 +84,7 @@ import { makeRenderTicker, type RenderTicker } from "./voice/ui-render-ticker";
 import { TtsInstallProgressWidget } from "./voice/tts-install-progress";
 import { TtsPlaybackIndicator } from "./voice/tts-playback-indicator";
 import { buildDeepgramWsUrl, resolveDeepgramApiKey, SAMPLE_RATE, CHANNELS } from "./voice/deepgram";
+import { voiceBeans } from "./voice/beans";
 import {
 	startLocalSession, stopLocalSession, abortLocalSession,
 	checkLocalServer, LOCAL_MODELS, DEFAULT_LOCAL_ENDPOINT,
@@ -301,8 +302,11 @@ function detectAudioCaptureTool(): AudioCaptureTool | null {
 
 // ─── Deepgram WebSocket Streaming ────────────────────────────────────────────
 
+type StreamMeta = { hadAudio: boolean; hadSpeech: boolean; pcm?: Buffer };
+
 interface StreamingSession {
 	backend: "deepgram";
+	capture?: { chunks: Buffer[]; bytes: number; maxBytes: number };
 	ws: WebSocket;
 	recProcess: ChildProcess;
 	interimText: string;
@@ -316,7 +320,7 @@ interface StreamingSession {
 	hadSpeech: boolean;          // Track if Deepgram detected any speech
 	receivedMessage: boolean;    // Track if we got ANY message from Deepgram
 	onTranscript: (interim: string, finals: string[]) => void;
-	onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean }) => void;
+	onDone: (fullText: string, meta: StreamMeta) => void;
 	onError: (err: string) => void;
 }
 
@@ -327,9 +331,10 @@ function startStreamingSession(
 	config: VoiceConfig,
 	callbacks: {
 		onTranscript: (interim: string, finals: string[]) => void;
-		onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean }) => void;
+		onDone: (fullText: string, meta: StreamMeta) => void;
 		onError: (err: string) => void;
 	},
+	captureMaxBytes?: number,
 ): StreamingSession | null {
 	const apiKey = resolveDeepgramApiKey(config);
 	voiceDebug("startStreamingSession", { hasApiKey: !!apiKey });
@@ -376,6 +381,7 @@ function startStreamingSession(
 
 	const session: StreamingSession = {
 		backend: "deepgram",
+		capture: captureMaxBytes === undefined ? undefined : { chunks: [], bytes: 0, maxBytes: captureMaxBytes },
 		ws,
 		recProcess: recProc,
 		interimText: "",
@@ -420,11 +426,21 @@ function startStreamingSession(
 		}, KEEPALIVE_INTERVAL_MS);
 
 		recProc.stdout?.on("data", (chunk: Buffer) => {
-			if (ws.readyState === WebSocket.OPEN) {
+			if (!session.closed && ws.readyState === WebSocket.OPEN) {
+				if (session.capture && session.stopRequested) return;
+				if (session.capture) {
+					chunk = chunk.subarray(0, session.capture.maxBytes - session.capture.bytes);
+					session.capture.chunks.push(chunk);
+					session.capture.bytes += chunk.length;
+				}
 				session.hadAudioData = true;
 				try { ws.send(chunk); } catch {}
 				// Feed audio data to level meter for reactive waveform
 				updateAudioLevel(chunk);
+				if (session.capture && session.capture.bytes === session.capture.maxBytes) {
+					stopStreamingSession(session);
+					return;
+				}
 				// Start stale-session watchdog on first audio chunk
 				if (!session.staleSessionTimer && !session.receivedMessage) {
 					session.staleSessionTimer = setTimeout(() => {
@@ -575,6 +591,7 @@ function finalizeSession(session: StreamingSession): void {
 	session.onDone(fullText, {
 		hadAudio: session.hadAudioData,
 		hadSpeech: session.hadSpeech,
+		pcm: session.capture && Buffer.concat(session.capture.chunks, session.capture.bytes),
 	});
 }
 
@@ -634,6 +651,7 @@ function abortSession(session: VoiceSession | null): void {
 
 export default function (pi: ExtensionAPI) {
 	let config = DEFAULT_CONFIG;
+	const beans = voiceBeans(pi, () => config);
 	let configSource: VoiceSettingsScope | "default" = "default";
 	let currentCwd = process.cwd();
 	let voiceState: VoiceState = "idle";
@@ -752,7 +770,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.setStatus("voice", undefined);
 					break;
 				}
-				const modeTag = !config.onboarding.completed ? "SETUP" : config.backend === "local" ? "LOCAL" : "STREAM";
+				const modeTag = !config.onboarding.completed ? "SETUP" : beans.supported(ctx) ? "ASTRA AUDIO" : config.backend === "local" ? "LOCAL" : "STREAM";
 				ctx.ui.setStatus("voice", `MIC ${modeTag}`);
 				break;
 			}
@@ -765,11 +783,11 @@ export default function (pi: ExtensionAPI) {
 				const meterLen = 4;
 				const meterFilled = Math.round(audioLevelSmoothed * meterLen);
 				const meter = "█".repeat(meterFilled) + "░".repeat(meterLen - meterFilled);
-				ctx.ui.setStatus("voice", `REC ${secs}s ${meter}`);
+				ctx.ui.setStatus("voice", `REC ${secs}s ${meter}${activeSession?.backend === "deepgram" && activeSession.capture ? " · Astra draft" : ""}`);
 				break;
 			}
 			case "finalizing":
-				if (config.backend === "local") {
+				if (config.backend === "local" || (activeSession?.backend === "deepgram" && activeSession.capture)) {
 					ctx.ui.setStatus("voice", "STT...");
 				} else {
 					// Don't show "STT..." — live transcript handles it
@@ -1198,7 +1216,7 @@ export default function (pi: ExtensionAPI) {
 				voiceDebug("preRecording onError (ignored)", { err });
 				if (preRecordingSession === session) preRecordingSession = null;
 			},
-		});
+		}, beans.supported(ctx ?? undefined) ? beans.maxClipBytes() : undefined);
 
 		if (session) {
 			preRecordingSession = session;
@@ -1215,16 +1233,17 @@ export default function (pi: ExtensionAPI) {
 
 	async function startStreamingRecording(): Promise<boolean> {
 		voiceDebug("startStreamingRecording called", { hasKey: !!resolveDeepgramApiKey(config), hasPreRecording: !!preRecordingSession });
+		const native = preRecordingSession ? !!preRecordingSession.capture : beans.supported(ctx ?? undefined);
 		setVoiceState("recording");
 
 		// ── Callbacks for the active recording session ──
 		const recordingCallbacks = {
 			onTranscript: (interim: string, finals: string[]) => {
-				// Live transcript update — this is the key UX feature
-				updateLiveTranscriptWidget(interim, finals);
+				// In native mode the composer is left alone until the finished clip is inserted.
+				if (!native) updateLiveTranscriptWidget(interim, finals);
 				updateVoiceStatus();
 			},
-			onDone: (fullText: string, meta: { hadAudio: boolean; hadSpeech: boolean }) => {
+			onDone: (fullText: string, meta: StreamMeta) => {
 				voiceDebug("onDone callback", { fullText: fullText.slice(0, 100), meta, voiceState, spaceConsumed });
 				activeSession = null;
 				clearRecordingAnimTimer();
@@ -1249,6 +1268,14 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				hideWidget();
+
+				if (native) {
+					if (ctx?.hasUI && meta.pcm) beans.append(ctx, meta.pcm, fullText);
+					playSound("stop");
+					resetHoldState();
+					setVoiceState("idle");
+					return;
+				}
 
 				if (ctx?.hasUI) {
 					const prefix = editorTextBeforeVoice ? editorTextBeforeVoice + " " : "";
@@ -1395,7 +1422,7 @@ export default function (pi: ExtensionAPI) {
 				if (msg.includes("buffer overrun") || msg.includes("Discarding") || msg.includes("Last message repeated")) return;
 				voiceDebug(`${audioTool.name} stderr:`, msg);
 			});
-			session = startLocalSession(recProc, recordingCallbacks);
+			session = startLocalSession(recProc, recordingCallbacks, native ? beans.maxClipBytes() : undefined);
 
 			// Feed audio level meter for waveform animation
 			recProc.stdout?.on("data", (chunk: Buffer) => {
@@ -1410,11 +1437,11 @@ export default function (pi: ExtensionAPI) {
 			session.onDone = recordingCallbacks.onDone;
 			session.onError = recordingCallbacks.onError;
 			// Flush any transcript already accumulated during warmup
-			if (session.finalizedParts.length > 0 || session.interimText) {
+			if (!native && (session.finalizedParts.length > 0 || session.interimText)) {
 				updateLiveTranscriptWidget(session.interimText, session.finalizedParts);
 			}
 		} else {
-			session = startStreamingSession(config, recordingCallbacks);
+			session = startStreamingSession(config, recordingCallbacks, native ? beans.maxClipBytes() : undefined);
 		}
 
 		if (!session) {
@@ -1431,7 +1458,7 @@ export default function (pi: ExtensionAPI) {
 			if (voiceState === "recording") {
 				updateVoiceStatus();
 				const elapsed = (Date.now() - recordingStart) / 1000;
-				if (elapsed >= MAX_RECORDING_SECS) {
+				if (elapsed >= (native ? beans.maxClipSeconds() : MAX_RECORDING_SECS)) {
 					stopVoiceRecording();
 				}
 			}
@@ -2008,8 +2035,8 @@ export default function (pi: ExtensionAPI) {
 					clearWarmupWidget();
 					hideWidget();
 					if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
-					// Restore editor text to what it was before recording
-					if (ctx?.hasUI) ctx.ui.setEditorText(editorTextBeforeVoice);
+					// Native recording hasn't edited the draft, so preserve its cursor and text.
+					if (ctx?.hasUI && !beans.supported(ctx)) ctx.ui.setEditorText(editorTextBeforeVoice);
 					resetHoldState();
 					playSound("error");
 					setVoiceState("idle");
@@ -2838,6 +2865,24 @@ export default function (pi: ExtensionAPI) {
 				},
 			},
 		);
+
+		if (result?.type === "send-audio-limit") {
+			const key = result.key;
+			const seconds = key === "sendAudioMaxClipSeconds";
+			const maximum = seconds ? 1200 : 20;
+			const current = seconds ? beans.maxClipSeconds() : config.sendAudioMaxClips ?? 20;
+			const text = await cmdCtx.ui.input(`${seconds ? "Seconds per clip" : "Clips per prompt"} (1–${maximum}; current: ${current})`);
+			if (!text?.trim()) return;
+			const value = Number(text);
+			if (!/^\d+$/u.test(text.trim()) || !Number.isInteger(value) || value < 1 || value > maximum) {
+				cmdCtx.ui.notify(`Enter a whole number from 1 to ${maximum}. Nothing changed.`, "warning");
+				return;
+			}
+			config[key] = value;
+			saveConfig(config, config.scope === "project" ? "project" : "global", currentCwd);
+			cmdCtx.ui.notify(`Native audio limit set to ${value} ${seconds ? "seconds per clip" : "clips per prompt"}.`, "info");
+			return;
+		}
 
 		// Post-close: handle the speak-test action by re-using the
 		// /voice-speak-test command path. We do this AFTER the panel has
